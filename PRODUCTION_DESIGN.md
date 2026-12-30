@@ -1,6 +1,6 @@
 # Production design
 
-**This is a proposal. It is not built.** The working POC, with its recovery and duration rules, is described in the [README](../README.md).
+**This is a proposal. It is not built.** The working POC, with its recovery and duration rules, is described in the [README](README.md).
 
 **In short:** the client uploads a file straight to S3. S3 sends an event to a queue. An extractor finds the entities, saves them in PostgreSQL, and sends small messages to a second queue. Classifiers process them. PostgreSQL is the source of truth. The queues only say "there is work".
 
@@ -274,16 +274,3 @@ Splitting reads from writes is a good idea when we need it, in this order: first
 **5. A real model with limits.** One request can bring thousands of model calls, so the gateway limit does not protect the model. Each classifier gets a fixed share of the model quota. When the provider is down, classifiers **stop taking messages**, so an outage does not use up the 5 tries. In the POC, three quick errors make a token `FAILED`. Near the peak, we put 10 tokens in one call to need 10x fewer calls. Before each change of model, prompt or batch size, we run an **eval**: a small set of examples with known answers, to see if the quality went down.
 
 **6. Monitoring and alerts.** The POC only writes logs. We need alerts for: any message in a DLQ, the oldest message over 5 minutes, failed tokens over 1%, "too many requests" answers from the model, and model cost per document.
-
----
-
-**Sources:** [S3 events](https://docs.aws.amazon.com/AmazonS3/latest/userguide/EventNotifications.html) ·
-[SQS visibility timeout](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html) ·
-[SQS dead-letter queues](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html) ·
-[Kinesis queues](https://docs.aws.amazon.com/streams/latest/dev/queues-quotas.html) ·
-[Kafka share groups](https://cwiki.apache.org/confluence/display/KAFKA/KIP-932%3A+Queues+for+Kafka) ·
-[Presigned URLs](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html) ·
-[API Gateway limits](https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-execution-service-limits-table.html) ·
-[RDS zero-ETL to Redshift](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/zero-etl.html) ·
-[DynamoDB transactions](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html) ·
-[Idempotency-Key draft](https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/). An earlier Kafka and Temporal design is in [SCALE_OUT_DESIGN.md](SCALE_OUT_DESIGN.md).

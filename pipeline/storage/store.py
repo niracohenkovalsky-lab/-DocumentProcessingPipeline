@@ -220,7 +220,7 @@ class Store:
                 if doc is None:
                     return None
                 # shortcut: reads many rows of a very large document, add a partial index on
-                # (run_id, seq) for open tokens then. See "Large documents" in SCALE_OUT_DESIGN.md.
+                # (run_id, seq) for open tokens then.
                 token = cur.execute(
                     """SELECT token_id, attempts, token_text AS text, entity_type, page, sentence,
                               char_start, char_end, context

@@ -11,7 +11,7 @@ Send a text document and get an ID back at once. The system finds the entities i
 | Extraction, classification with a mock model, API, reruns, launcher | Built and tested |
 | `demo.py`: the six scenarios with real processes and a real crash | Built and tested |
 | Live models (Gemini, OpenAI, Anthropic) and evals | Planned. Only `LLM_PROVIDER=mock` works today |
-| Production: gateway, tenants, S3, monitoring | Design only, see [production design](docs/PRODUCTION_DESIGN.md) |
+| Production: gateway, tenants, S3, monitoring | Design only, see [production design](PRODUCTION_DESIGN.md) |
 
 ## Architecture
 
@@ -380,7 +380,7 @@ erDiagram
 
 The composite foreign key `(document_id, run_id)` points at the current manifest. Ready-work and expiration indexes cover eligible rows only. Index `(run_id, status)` supports progress checks. Indexes on classification with document and sequence, and on document with page and sequence, support the required searches. Revisit them with real query plans before adding write overhead.
 
-**Known limit:** the POC is made for small and medium documents. Finding the next token gets slower when one document has many thousands of tokens. The fix is described in [Large documents](docs/SCALE_OUT_DESIGN.md#5-large-documents).
+**Known limit:** the POC is made for small and medium documents. Finding the next token gets slower when one document has many thousands of tokens. The fix is a partial index on `(run_id, seq)` that holds only the open tokens.
 
 ### Component contracts
 
@@ -476,7 +476,7 @@ The main question was where to keep the progress. A saved answer already tells u
 
 ## Production design
 
-The local POC is what is built. The proposal for production (requirements, scale, entities, APIs, architecture and trade-offs) is in [docs/PRODUCTION_DESIGN.md](docs/PRODUCTION_DESIGN.md). A later step with Kafka and Temporal is in [docs/SCALE_OUT_DESIGN.md](docs/SCALE_OUT_DESIGN.md). **None of it is built.**
+The local POC is what is built. The proposal for production (requirements, scale, entities, APIs, architecture and trade-offs) is in [PRODUCTION_DESIGN.md](PRODUCTION_DESIGN.md). **None of it is built.**
 
 ### Engineering references
 
