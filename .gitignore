@@ -1,0 +1,21 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local PostgreSQL data, demo and worker logs
+.local/
+*.log
+
+# Editors, operating systems and agent scratch files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+.superpowers/

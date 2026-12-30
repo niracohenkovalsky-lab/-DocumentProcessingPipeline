@@ -1,0 +1,21 @@
+[project]
+name = "document-pipeline"
+version = "0.1.0"
+description = "Extracts entities from documents, classifies them, and continues after a crash."
+readme = "README.md"
+requires-python = ">=3.14,<3.15"
+dependencies = [
+    "fastapi==0.170.5",
+    "uvicorn==0.58.0",
+    "pydantic==2.14.4",
+    "psycopg[binary,pool]==3.3.11",
+    "python-dotenv==1.2.5",
+    "httpx==0.29.0",
+    "pixeltable-pgserver==0.7.2",
+]
+
+[dependency-groups]
+dev = ["pytest==9.2.0"]
+
+[tool.poetry]
+package-mode = false  # an application, not a library to publish
