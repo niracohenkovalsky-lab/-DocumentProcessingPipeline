@@ -14,7 +14,7 @@ The assignment gives no traffic, cloud or customer details. Values marked *assum
 | Extract entities with text, type, page, sentence and position | Yes, with rules |
 | Classify each entity in its context, with confidence and a reason | Yes, with a mock model |
 | Show progress (150 of 500) and the time of each stage | Yes |
-| Continue after a crash, and reprocess a document from scratch | Yes |
+| Continue after a crash, and reprocess a document from scratch, also when its text changed | Yes |
 | Search tokens by document, classification, page, type and status | Yes |
 | Upload files directly to S3 | **New** |
 | Repeat a request safely after a network error | **New** |
@@ -59,7 +59,7 @@ The assignment gives no traffic, cloud or customer details. Values marked *assum
 
 1. **The model is the main limit.** The peak is about 70,000 calls per minute. More workers cannot fix a low quota.
 2. **Message traffic is small** for SQS, Kafka and Kinesis. So we choose by features, not by speed.
-3. **Token rows grow fast.** We split the table by week (partitions) and drop old weeks after 90 days (*assumed*).
+3. **Token rows grow fast.** We split the table by week (partitions) and drop old weeks after 90 days (*assumed*). Section 4 shows what this changes in the keys.
 
 ## 4. Core entities
 
@@ -76,6 +76,9 @@ erDiagram
     }
     PROCESSING_RUN {
         uuid run_id PK
+        uuid tenant_id FK
+        text document_id FK
+        timestamptz created_at
         text source_key "file in S3"
         text source_sha256
         text status
@@ -88,6 +91,8 @@ erDiagram
     }
     TOKEN {
         uuid token_id PK
+        timestamptz created_at PK "copied from the run"
+        uuid tenant_id
         uuid run_id FK
         int seq "unique in a run"
         text token_text
@@ -112,17 +117,18 @@ erDiagram
 - **Processing run** is new. The POC keeps one row per document. With a run, clients see the old results until a full rerun is complete, and then all results switch in one commit.
 - **Token** is also the checkpoint. The rows show exactly what is done, so progress is a count of rows by status.
 - Every table has `tenant_id`, and every query filters by it.
+- **Token keys and partitions.** PostgreSQL needs the partition column in every primary key and unique rule. So the primary key is `(token_id, created_at)`, and the position rule is `UNIQUE (run_id, seq, created_at)`. All tokens of a run copy `created_at` from the run. This keeps `seq` really unique in a run, and keeps the whole run in one partition. Queries for one run also filter by `created_at`, so PostgreSQL reads only that week.
 
 ## 5. APIs
 
 | Route | What it does | Main answers |
 |---|---|---|
-| `POST /documents` | Register a document and get an upload URL | 201 new, 200 same again, 409 other text |
+| `POST /documents` | Register a document and get an upload URL | 201 new, 200 same again, 409 other text (use a full rerun), 422 key reused for another request |
 | `PUT` to the S3 URL | Upload the file. It does not pass through our API | 200 from S3 |
 | `GET /documents/{id}/status` | Progress, times and errors | 200, 404 |
 | `GET /documents/{id}/tokens` | Tokens of one document, with filters | 200, 404 |
 | `GET /tokens` | Tokens of all documents of this customer, with filters | 200 |
-| `POST /documents/{id}/rerun` | Partial or full rerun | 202, 200 nothing to do, 409 stale run |
+| `POST /documents/{id}/rerun` | Partial or full rerun. A full rerun can bring a new text | 202, 200 nothing to do, 404, 409 stale run, 422 key reused for another request |
 
 ```http
 POST /documents
@@ -136,7 +142,27 @@ Idempotency-Key: 7c1f4a52-0b1e-4d7a-9a55-2f8f0f6f3f10
  "upload_url": "https://...", "status_url": "/documents/doc-123/status"}
 ```
 
-All routes can answer 401 (no login) and 429 (too many requests). The POC keeps `POST /process` with the text in the body, because the assignment asks for it.
+**When the text changed,** the client asks for a full rerun and sends the size and checksum of the new file. The answer has a new upload URL:
+
+```http
+POST /documents/doc-123/rerun
+Authorization: Bearer <login token>
+Idempotency-Key: 2b9d6c1e-5a43-4f0e-8d27-61c0e9a7b354
+
+{"mode": "full", "expected_run_id": "400d...", "size_bytes": 498000, "sha256": "Xk2pLw9c..."}
+
+202 Accepted
+{"document_id": "doc-123", "run_id": "9e1b...", "status": "SUBMITTED",
+ "upload_url": "https://...", "status_url": "/documents/doc-123/status"}
+```
+
+1. The API creates a new run. Each run has its own file name in S3, so the new file never overwrites the old one.
+2. The client uploads the file, and the S3 event starts the work, as for a new document.
+3. Clients see the old results until the new run is complete. If the file does not arrive in one hour, the new run becomes `FAILED` and the old results stay.
+
+**A rerun without a new file has no S3 event.** The API saves the change first and then sends the message itself, to the queue of the stage that must run again. If the API dies in between, the maintenance job sends the message.
+
+All routes can answer 401 (no login), 422 (bad input) and 429 (too many requests). The POC keeps `POST /process` with the text in the body, because the assignment asks for it.
 
 **Message to the classifiers:** `{"run_id": "...", "token_ids": ["...", "..."]}`. It holds IDs only, never document text.
 
@@ -182,9 +208,12 @@ flowchart TB
     EX -->|7. token IDs| Q2 --> CL
     CL <-->|8. classify| LLM
     CL -->|9. save answers| PG
+    API -.->|full rerun, same text| Q1
+    API -.->|partial rerun| Q2
     Q1 -.->|after 5 tries| D1 -.-> MT
     Q2 -.->|after 5 tries| D2 -.-> MT
     MT -.-> PG
+    MT -.-> Q1
     MT -.-> Q2
     MT -.-> OBS
 ```
@@ -274,3 +303,53 @@ Splitting reads from writes is a good idea when we need it, in this order: first
 **5. A real model with limits.** One request can bring thousands of model calls, so the gateway limit does not protect the model. Each classifier gets a fixed share of the model quota. When the provider is down, classifiers **stop taking messages**, so an outage does not use up the 5 tries. In the POC, three quick errors make a token `FAILED`. Near the peak, we put 10 tokens in one call to need 10x fewer calls. Before each change of model, prompt or batch size, we run an **eval**: a small set of examples with known answers, to see if the quality went down.
 
 **6. Monitoring and alerts.** The POC only writes logs. We need alerts for: any message in a DLQ, the oldest message over 5 minutes, failed tokens over 1%, "too many requests" answers from the model, and model cost per document.
+
+### 7.5 An index for the open tokens
+
+Three steps ask "which tokens of this run are still open?": the extractor when its message comes again, the maintenance job, and the check that closes a document. In a document with 50,000 tokens, this must not read all the finished rows. A partial index holds only the open ones:
+
+```sql
+CREATE INDEX tokens_open ON tokens (run_id, seq) WHERE status = 'PENDING';
+```
+
+The query must repeat `status = 'PENDING'`, or PostgreSQL cannot use the index.
+
+**Measured on a laptop with the POC, one document of 50,000 tokens:** a full claim without this kind of index took 8 to 34 ms. With it, the lookup took less than 0.1 ms. The first number is the whole claim and the second is only the lookup, so this is not an exact speedup. The POC also has a `PROCESSING` status, so its index covered both open statuses.
+
+**The cost:** one more index makes each insert and update a little slower. It is not in the POC, because with about 100 tokens per document the gain is too small to notice.
+
+### 7.6 Protecting customer data
+
+| Topic | What we do |
+|---|---|
+| **Backups** | A standby database is not a backup, because a wrong `DELETE` is copied to it too. We keep daily backups and the change log for 14 days (*assumed*), so we can restore the database to a chosen moment (point-in-time recovery). S3 keeps old file versions for the same time |
+| **Restore targets** | Lose at most 5 minutes of database changes, and be back in 1 hour (*assumed*). We practice a restore before the launch and then regularly. After a restore, the maintenance job sends open work again |
+| **Deletion** | When a customer asks, we delete the S3 file with all its versions, the runs, the tokens and the idempotency keys. Backups still hold the data until they expire after 14 days. We keep a list of deleted IDs outside this database, and repeat the deletions after a restore |
+| **External LLM** | Before the first model call, the classifier checks a setting of the customer: may we send their data to this provider? If not, the run becomes `FAILED` with a clear code, and no text is sent |
+
+We turn that setting on only after we check three things: the customer agreed, the provider works in an allowed region, and the contract says how long the provider keeps the text and that it does not train on it. We send only the token and its sentence, never the whole document. Logs hold IDs and times, never text.
+
+### 7.7 Rollout plan
+
+| Step | What we do | We continue when |
+|---|---|---|
+| 1. Load test | Run the peak of section 3 (12 documents per second) with a mock model that waits 2 seconds. Also stop a worker, switch to the standby database, and block the model | The targets of section 2 are met, and no document is lost |
+| 2. Real model | Test documents only, to check the quota, the cost and the eval | The eval result and the cost per document are accepted |
+| 3. Real customers | One small customer, then about 5%, 25% and 100% of the customers | One quiet week at each step (*assumed*), without the alerts of section 7.4 |
+
+**The way back:** a setting per customer chooses the old or the new version for *new* runs. If something goes wrong, we switch it back. A run that already started finishes on the version that started it, so two versions never work on the same run. Database changes only add tables and columns until the rollout is complete, so the old version keeps working.
+
+---
+
+**Sources:** [PostgreSQL partitioning limits](https://www.postgresql.org/docs/16/ddl-partitioning.html) ·
+[RDS point-in-time recovery](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_PIT.html) ·
+[S3 events](https://docs.aws.amazon.com/AmazonS3/latest/userguide/EventNotifications.html) ·
+[SQS visibility timeout](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html) ·
+[SQS dead-letter queues](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html) ·
+[Kinesis queues](https://docs.aws.amazon.com/streams/latest/dev/queues-quotas.html) ·
+[Kafka share groups](https://cwiki.apache.org/confluence/display/KAFKA/KIP-932%3A+Queues+for+Kafka) ·
+[Presigned URLs](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html) ·
+[API Gateway limits](https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-execution-service-limits-table.html) ·
+[RDS zero-ETL to Redshift](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/zero-etl.html) ·
+[DynamoDB transactions](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html) ·
+[Idempotency-Key draft](https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/). 
